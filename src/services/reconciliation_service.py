@@ -54,36 +54,45 @@ class ReconciliationService:
             self.payment_df = filter_by_date_range(df, 'date', start_date, end_date)
 
     def _process_reconciliation_logic(self):
-        # This would be a more complex join/merge of all DFs based on 'email' or 'name'
-        # For this implementation, we will produce a summary dataset
-        
-        summary_rows = []
-        
-        # Get unique identifiers (emails if possible)
-        all_emails = set()
-        for df in [self.company_ts_df, self.client_ts_df, self.invoice_df]:
-            if 'email' in df.columns:
-                all_emails.update(df['email'].dropna().unique())
+        """
+        Optimized logic using vectorized Pandas operations (groupby and merge)
+        to avoid manual looping and multiple filtering steps.
+        """
+        # 1. Aggregate Company Timesheets
+        comp_agg = pd.DataFrame(columns=['email', 'comp_hours'])
+        if not self.company_ts_df.empty and 'email' in self.company_ts_df.columns:
+            comp_agg = self.company_ts_df.groupby('email')['hours'].sum().reset_index(name='comp_hours')
 
-        for email in sorted(all_emails):
-            comp_metrics = calculate_timesheet_metrics(self.company_ts_df[self.company_ts_df['email'] == email])
-            clnt_metrics = calculate_timesheet_metrics(self.client_ts_df[self.client_ts_df['email'] == email])
-            inv_metrics = calculate_invoice_metrics(self.invoice_df[self.invoice_df['email'] == email])
-            pay_metrics = calculate_payment_metrics(self.payment_df[self.payment_df['email'] == email])
-            
-            row = {
-                'email': email,
-                'comp_hours': comp_metrics['total_hours'],
-                'client_hours': clnt_metrics['total_hours'],
-                'variance_hours': clnt_metrics['total_hours'] - comp_metrics['total_hours'],
-                'billed_amt': inv_metrics['billed_amt'],
-                'paid_amt': pay_metrics['paid_amt'],
-                'balance': inv_metrics['billed_amt'] - pay_metrics['paid_amt']
-            }
-            summary_rows.append(row)
+        # 2. Aggregate Client Timesheets
+        clnt_agg = pd.DataFrame(columns=['email', 'client_hours'])
+        if not self.client_ts_df.empty and 'email' in self.client_ts_df.columns:
+            clnt_agg = self.client_ts_df.groupby('email')['hours'].sum().reset_index(name='client_hours')
+
+        # 3. Aggregate Invoices
+        inv_agg = pd.DataFrame(columns=['email', 'billed_amt'])
+        if not self.invoice_df.empty and 'email' in self.invoice_df.columns:
+            inv_agg = self.invoice_df.groupby('email')['amount'].sum().reset_index(name='billed_amt')
+
+        # 4. Aggregate Payments
+        pay_agg = pd.DataFrame(columns=['email', 'paid_amt'])
+        if not self.payment_df.empty and 'email' in self.payment_df.columns:
+            pay_agg = self.payment_df.groupby('email')['amount'].sum().reset_index(name='paid_amt')
+
+        # 5. Merge all sources using outer joins to ensure we capture all emails
+        summary_df = pd.merge(comp_agg, clnt_agg, on='email', how='outer')
+        summary_df = pd.merge(summary_df, inv_agg, on='email', how='outer')
+        summary_df = pd.merge(summary_df, pay_agg, on='email', how='outer').fillna(0)
+
+        # 6. Calculate variance and balance
+        summary_df['variance_hours'] = summary_df['client_hours'] - summary_df['comp_hours']
+        summary_df['balance'] = summary_df['billed_amt'] - summary_df['paid_amt']
+
+        # Ensure correct column order
+        cols = ['email', 'comp_hours', 'client_hours', 'variance_hours', 'billed_amt', 'paid_amt', 'balance']
+        summary_df = summary_df.reindex(columns=cols).fillna(0)
 
         return {
-            'summary': pd.DataFrame(summary_rows) if summary_rows else pd.DataFrame(columns=['email', 'comp_hours', 'client_hours', 'variance_hours', 'billed_amt', 'paid_amt', 'balance']),
+            'summary': summary_df,
             'raw_data': {
                 'resource': self.resource_df,
                 'company_ts': self.company_ts_df,
