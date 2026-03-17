@@ -1,0 +1,6 @@
+pandas
+openpyxl
+xlsxwriter
+rapidfuzz
+# tkinter is part of stdlib in most installers, but added for completeness
+# threading is part of stdlib
